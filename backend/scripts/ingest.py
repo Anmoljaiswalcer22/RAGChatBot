@@ -4,12 +4,15 @@ Run from the backend/ folder:
     python -m scripts.ingest                      # index everything in data/docs
     python -m scripts.ingest --file paper.pdf     # add one file
     python -m scripts.ingest --youtube URL        # add a YouTube transcript
+    python -m scripts.ingest --save-youtube URL   # save transcript to data/docs (for Render) + index it
     python -m scripts.ingest --reset              # wipe the index first
     python -m scripts.ingest --if-empty           # build only if no index exists
 """
 import argparse
 
 from app.core.logging import setup_logging
+from app.core.config import get_settings
+from app.ingestion.loaders import save_youtube_transcript
 from app.ingestion.pipeline import ingest_directory, ingest_file, ingest_youtube
 from app.vectorstore.store import vector_store
 
@@ -19,6 +22,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description="RAGnarok ingestion")
     p.add_argument("--file", action="append", default=[], help="PDF/TXT/MD file (repeatable)")
     p.add_argument("--youtube", action="append", default=[], help="YouTube URL (repeatable)")
+    p.add_argument("--save-youtube", action="append", default=[],
+                   help="Fetch a YouTube transcript, save it into data/docs (commit it for Render) and index it")
     p.add_argument("--dir", help="Folder to index (default: data/docs)")
     p.add_argument("--reset", action="store_true", help="Delete the existing index first")
     p.add_argument("--if-empty", action="store_true",
@@ -38,7 +43,11 @@ def main() -> None:
         added += ingest_file(f)
     for url in a.youtube:
         added += ingest_youtube(url)
-    if not a.file and not a.youtube:
+    for url in a.save_youtube:
+        saved = save_youtube_transcript(url, get_settings().docs_dir)
+        print(f"Saved {saved}  →  commit and push this file so Render indexes it.")
+        added += ingest_file(saved)
+    if not a.file and not a.youtube and not a.save_youtube:
         added += ingest_directory(a.dir)
 
     print(f"Added {added} chunks. Index now holds {vector_store.count()} chunks.")
