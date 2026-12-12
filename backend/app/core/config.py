@@ -50,7 +50,13 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     web_search_results: int = 4
 
-    # ---- YouTube proxy (optional) -------------------------------------------
+    # ---- YouTube transcripts on cloud servers ------------------------------
+    # 🔌 API INTEGRATION POINT #7 (recommended for Render): Supadata key → SUPADATA_API_KEY
+    #    Free: 100 transcripts/month at https://supadata.ai. Used only when YouTube blocks the server.
+    supadata_api_key: str = ""
+    supadata_mode: str = "native"                       # native = existing captions (1 credit); auto = AI fallback
+
+    # ---- YouTube proxy (optional alternative to Supadata) -------------------
     # 🔌 API INTEGRATION POINT #6 (optional): lets Render fetch YouTube transcripts
     webshare_proxy_username: str = ""
     webshare_proxy_password: str = ""
@@ -75,7 +81,8 @@ class Settings(BaseSettings):
     max_upload_mb: int = 15
     admin_token: str = ""            # if set, uploads need header X-Admin-Token
 
-    @field_validator("groq_api_key", "openai_api_key", "tavily_api_key", "admin_token", mode="before")
+    @field_validator("groq_api_key", "openai_api_key", "tavily_api_key", "supadata_api_key",
+                     "webshare_proxy_password", "admin_token", mode="before")
     @classmethod
     def _ignore_placeholders(cls, v):
         """Treat the placeholder text from .env.example (e.g. 'paste_your_..._here') as empty."""

@@ -111,18 +111,78 @@ def _fetch_transcript(video_id: str, languages: list[str]) -> list[dict]:
     return YouTubeTranscriptApi.get_transcript(video_id, languages=languages)  # v0.x
 
 
+SUPADATA_URL = "https://api.supadata.ai/v1/transcript"
+
+
+def _fetch_via_supadata(video_id: str, api_key: str, mode: str = "native") -> list[dict]:
+    """🔌 API INTEGRATION POINT #7: Supadata fetches the transcript for us, so YouTube's
+    block on cloud servers doesn't matter. Returns segments as [{"text", "start" (seconds)}]."""
+    import time
+
+    import httpx
+
+    headers = {"x-api-key": api_key}
+    params = {"url": f"https://www.youtube.com/watch?v={video_id}", "mode": mode}
+    resp = httpx.get(SUPADATA_URL, params=params, headers=headers, timeout=60)
+
+    if resp.status_code == 202:  # long/AI transcripts are processed as a background job
+        job_id = resp.json().get("jobId")
+        for _ in range(30):      # poll for up to ~90 s
+            time.sleep(3)
+            resp = httpx.get(f"{SUPADATA_URL}/{job_id}", headers=headers, timeout=30)
+            status = resp.json().get("status")
+            if status == "completed":
+                break
+            if status == "failed":
+                raise IngestionError("Supadata could not transcribe this video.")
+        else:
+            raise IngestionError("Supadata is still processing this video. Try again in a minute.")
+
+    if resp.status_code == 401:
+        raise IngestionError("SUPADATA_API_KEY is invalid. Check it in backend/.env or Render → Environment.")
+    if resp.status_code == 429:
+        raise IngestionError("Supadata's monthly limit was reached (free plan: 100 transcripts/month).")
+    if resp.status_code == 404 or resp.status_code == 206:
+        raise IngestionError("This video has no captions/transcript available.")
+    resp.raise_for_status()
+
+    data = resp.json()
+    payload = data["result"] if isinstance(data.get("result"), dict) else data  # job results may be nested
+    content = payload.get("content", [])
+    if isinstance(content, str):  # text-only response
+        return [{"text": content, "start": 0.0}]
+    return [{"text": c.get("text", ""), "start": float(c.get("offset", 0)) / 1000.0} for c in content]
+
+
 def fetch_youtube_segments(url: str, languages: list[str] | None = None) -> tuple[str, list[dict]]:
+    """Try YouTube directly (free; works on home internet). If YouTube blocks this server,
+    fall back to Supadata when SUPADATA_API_KEY is set."""
+    from app.core.config import get_settings
+
     video_id = extract_video_id(url)
     try:
         return video_id, _fetch_transcript(video_id, languages or ["en", "en-US", "en-GB", "hi"])
     except Exception as exc:
         name = type(exc).__name__
+        if name in ("TranscriptsDisabled", "NoTranscriptFound"):
+            raise IngestionError(f"Could not fetch transcript for {video_id}: "
+                                 "this video has no captions/transcript available.") from exc
+
+        s = get_settings()
+        if s.supadata_api_key:
+            log.info("Direct YouTube fetch failed (%s); using Supadata for %s", name, video_id)
+            try:
+                return video_id, _fetch_via_supadata(video_id, s.supadata_api_key, s.supadata_mode)
+            except IngestionError:
+                raise
+            except Exception as sup_exc:
+                raise IngestionError(f"Could not fetch transcript for {video_id}: "
+                                     f"Supadata error ({type(sup_exc).__name__}).") from sup_exc
+
         if name in ("IpBlocked", "RequestBlocked"):
-            msg = ("YouTube blocks transcript requests from cloud servers. Fix: on your own computer run "
-                   f"`python -m scripts.ingest --save-youtube {video_id}`, then commit and push "
-                   "the saved file. Or upload that saved .json file here.")
-        elif name in ("TranscriptsDisabled", "NoTranscriptFound"):
-            msg = "This video has no captions/transcript available."
+            msg = ("YouTube blocks transcript requests from cloud servers. Fix: add a free SUPADATA_API_KEY "
+                   "(supadata.ai) in the server settings, or on your own computer run "
+                   f"`python -m scripts.ingest --save-youtube {video_id}` and push the saved file.")
         else:
             msg = f"{name}. Check the URL or try again."
         raise IngestionError(f"Could not fetch transcript for {video_id}: {msg}") from exc
