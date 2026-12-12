@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAGnarok | Adaptive Self-RAG Chatbot</title>
+  <meta name="description" content="A Self-RAG chatbot that retrieves, verifies and revises its own answers." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- ============ Sidebar ============ -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="logo">⚡</span>
+        <div>
+          <h1>RAGnarok</h1>
+          <p>Adaptive Self-RAG</p>
+        </div>
+      </div>
+
+      <div class="status" id="status">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Connecting…</span>
+      </div>
+
+      <section class="panel">
+        <h2>Add knowledge</h2>
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" accept=".pdf,.txt,.md" multiple hidden />
+          <span class="dz-icon">📄</span>
+          <span><strong>Drop PDFs here</strong><br /><small>or click to browse · PDF, TXT, MD</small></span>
+        </label>
+        <form class="yt-form" id="ytForm">
+          <input type="url" id="ytInput" placeholder="Paste a YouTube URL" required />
+          <button type="submit" title="Add video">＋</button>
+        </form>
+        <div class="admin" id="adminBox" hidden>
+          <input type="password" id="adminToken" placeholder="Admin token (uploads are locked)" />
+        </div>
+        <div class="upload-msg" id="uploadMsg"></div>
+      </section>
+
+      <section class="panel grow">
+        <h2>Sources <span class="count" id="chunkCount"></span></h2>
+        <ul class="sources" id="sourceList"><li class="muted">No sources yet</li></ul>
+      </section>
+
+      <button class="ghost" id="newChat">↺ New chat</button>
+      <footer class="credits">LangGraph · FAISS · FastEmbed · Groq</footer>
+    </aside>
+
+    <!-- ============ Chat ============ -->
+    <main class="chat">
+      <header class="topbar">
+        <button class="menu" id="menuBtn" aria-label="Toggle sidebar">☰</button>
+        <span>Ask anything about your documents, videos or the web</span>
+      </header>
+
+      <div class="messages" id="messages">
+        <div class="welcome" id="welcome">
+          <h2>Retrieve. Verify. Revise.</h2>
+          <p>RAGnarok grades its own retrieval and answers before replying. It rewrites weak searches,
+             falls back to the web only when needed, and regenerates any answer it can't ground in sources.</p>
+          <div class="suggestions">
+            <button>What is Self-RAG and how is it different from normal RAG?</button>
+            <button>How does the retry-then-fallback strategy work?</button>
+            <button>What chunk size and overlap does RAGnarok use?</button>
+            <button>What's the latest news in AI this week?</button>
+          </div>
+        </div>
+      </div>
+
+      <form class="composer" id="composer">
+        <textarea id="input" rows="1" placeholder="Ask a question…" required></textarea>
+        <button type="submit" id="sendBtn" aria-label="Send">➤</button>
+      </form>
+    </main>
+  </div>
+
+  <template id="botTemplate">
+    <div class="msg bot">
+      <details class="trace" open>
+        <summary><span class="spinner"></span><span class="trace-title">Thinking</span></summary>
+        <ol class="steps"></ol>
+      </details>
+      <div class="bubble markdown"></div>
+      <div class="caveat" hidden></div>
+      <div class="citations"></div>
+    </div>
+  </template>
+
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

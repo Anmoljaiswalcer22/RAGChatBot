@@ -1,0 +1,26 @@
+# Render Blueprint: creates the backend web service (which also serves the frontend).
+# Render → New → Blueprint → pick this repo.
+services:
+  - type: web
+    name: ragnarok-api
+    runtime: python
+    plan: free
+    region: singapore          # closest Render region to India; change if you like
+    buildCommand: pip install -r backend/requirements.txt && cd backend && python -m scripts.ingest --if-empty
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      # 🔌 API INTEGRATION POINTS #1 and #2 on Render: Render asks for these values
+      #    when you create the Blueprint (or add them under Environment).
+      - key: GROQ_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false            # optional: locks uploads on the public demo
+      # 🔌 API INTEGRATION POINT #5: after deploying on Vercel, change to your Vercel URL
+      - key: CORS_ORIGINS
+        value: "*"
