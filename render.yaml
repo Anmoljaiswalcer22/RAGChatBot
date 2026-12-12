@@ -19,6 +19,11 @@ services:
         sync: false
       - key: TAVILY_API_KEY
         sync: false
+      # 🔌 API INTEGRATION POINT #6 (optional): residential proxy so YouTube works on Render
+      - key: WEBSHARE_PROXY_USERNAME
+        sync: false
+      - key: WEBSHARE_PROXY_PASSWORD
+        sync: false
       - key: ADMIN_TOKEN
         sync: false            # optional: locks uploads on the public demo
       # 🔌 API INTEGRATION POINT #5: after deploying on Vercel, change to your Vercel URL

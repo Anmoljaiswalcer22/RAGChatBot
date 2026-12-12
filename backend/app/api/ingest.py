@@ -1,57 +1,57 @@
-import asyncio
-import tempfile
-from pathlib import Path
+"""Build or extend the FAISS index from the command line.
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+Run from the backend/ folder:
+    python -m scripts.ingest                      # index everything in data/docs
+    python -m scripts.ingest --file paper.pdf     # add one file
+    python -m scripts.ingest --youtube URL        # add a YouTube transcript
+    python -m scripts.ingest --save-youtube URL   # save transcript to data/docs (for Render) + index it
+    python -m scripts.ingest --reset              # wipe the index first
+    python -m scripts.ingest --if-empty           # build only if no index exists
+"""
+import argparse
 
-from app.api.deps import require_admin
-from app.api.schemas import IngestResponse, YouTubeRequest
+from app.core.logging import setup_logging
 from app.core.config import get_settings
-from app.ingestion.loaders import SUPPORTED_EXTENSIONS, IngestionError
-from app.ingestion.pipeline import ingest_file, ingest_youtube
+from app.ingestion.loaders import save_youtube_transcript
+from app.ingestion.pipeline import ingest_directory, ingest_file, ingest_youtube
 from app.vectorstore.store import vector_store
 
-router = APIRouter(prefix="/api", tags=["ingestion"])
+
+def main() -> None:
+    setup_logging()
+    p = argparse.ArgumentParser(description="RAGnarok ingestion")
+    p.add_argument("--file", action="append", default=[], help="PDF/TXT/MD file (repeatable)")
+    p.add_argument("--youtube", action="append", default=[], help="YouTube URL (repeatable)")
+    p.add_argument("--save-youtube", action="append", default=[],
+                   help="Fetch a YouTube transcript, save it into data/docs (commit it for Render) and index it")
+    p.add_argument("--dir", help="Folder to index (default: data/docs)")
+    p.add_argument("--reset", action="store_true", help="Delete the existing index first")
+    p.add_argument("--if-empty", action="store_true",
+                   help="Only build from data/docs when no index exists (used by the Render build)")
+    a = p.parse_args()
+
+    if a.reset:
+        vector_store.reset()
+        print("Index cleared.")
+
+    if a.if_empty and not vector_store.is_empty():
+        print(f"Index already holds {vector_store.count()} chunks. Skipping.")
+        return
+
+    added = 0
+    for f in a.file:
+        added += ingest_file(f)
+    for url in a.youtube:
+        added += ingest_youtube(url)
+    for url in a.save_youtube:
+        saved = save_youtube_transcript(url, get_settings().docs_dir)
+        print(f"Saved {saved}  →  commit and push this file so Render indexes it.")
+        added += ingest_file(saved)
+    if not a.file and not a.youtube and not a.save_youtube:
+        added += ingest_directory(a.dir)
+
+    print(f"Added {added} chunks. Index now holds {vector_store.count()} chunks.")
 
 
-@router.post("/ingest/file", response_model=IngestResponse, dependencies=[Depends(require_admin)])
-async def upload_file(file: UploadFile = File(...)):
-    name = Path(file.filename or "upload").name
-    if Path(name).suffix.lower() not in SUPPORTED_EXTENSIONS:
-        raise HTTPException(400, "Only PDF, TXT and MD files are supported.")
-
-    limit = get_settings().max_upload_mb * 1024 * 1024
-    data = await file.read(limit + 1)
-    if len(data) > limit:
-        raise HTTPException(413, f"File is larger than {get_settings().max_upload_mb} MB.")
-
-    with tempfile.NamedTemporaryFile(suffix=Path(name).suffix, delete=False) as tmp:
-        tmp.write(data)
-        tmp_path = Path(tmp.name)
-    try:
-        added = await asyncio.to_thread(ingest_file, tmp_path, name)
-    except IngestionError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    return IngestResponse(source=name, chunks_added=added, total_chunks=vector_store.count())
-
-
-@router.post("/ingest/youtube", response_model=IngestResponse, dependencies=[Depends(require_admin)])
-async def add_youtube(req: YouTubeRequest):
-    try:
-        added = await asyncio.to_thread(ingest_youtube, req.url)
-    except IngestionError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return IngestResponse(source=req.url, chunks_added=added, total_chunks=vector_store.count())
-
-
-@router.get("/sources")
-async def list_sources():
-    return {"sources": vector_store.sources(), "total_chunks": vector_store.count()}
-
-
-@router.delete("/sources", dependencies=[Depends(require_admin)])
-async def clear_sources():
-    vector_store.reset()
-    return {"status": "cleared"}
+if __name__ == "__main__":
+    main()

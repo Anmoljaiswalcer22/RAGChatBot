@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     web_search_results: int = 4
 
+    # ---- YouTube proxy (optional) -------------------------------------------
+    # 🔌 API INTEGRATION POINT #6 (optional): lets Render fetch YouTube transcripts
+    webshare_proxy_username: str = ""
+    webshare_proxy_password: str = ""
+    yt_proxy_url: str = ""                              # or any http(s) proxy URL
+
     # ---- Self-RAG knobs --------------------------------------------------
     chunk_size: int = 900
     chunk_overlap: int = 150

@@ -8,6 +8,7 @@ Every Document gets consistent metadata so the UI can show citations:
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -79,27 +80,56 @@ def extract_video_id(url_or_id: str) -> str:
     raise IngestionError(f"Not a valid YouTube URL: {url_or_id}")
 
 
+def _proxy_config():
+    """🔌 API INTEGRATION POINT #6 (optional): proxy so a cloud server (Render) can reach YouTube.
+
+    YouTube blocks transcript requests from cloud IPs. Set WEBSHARE_PROXY_USERNAME/PASSWORD
+    (residential proxy from webshare.io) or YT_PROXY_URL (any http proxy) to get around it.
+    """
+    from app.core.config import get_settings
+
+    s = get_settings()
+    if s.webshare_proxy_username and s.webshare_proxy_password:
+        from youtube_transcript_api.proxies import WebshareProxyConfig
+
+        return WebshareProxyConfig(proxy_username=s.webshare_proxy_username,
+                                   proxy_password=s.webshare_proxy_password)
+    if s.yt_proxy_url:
+        from youtube_transcript_api.proxies import GenericProxyConfig
+
+        return GenericProxyConfig(http_url=s.yt_proxy_url, https_url=s.yt_proxy_url)
+    return None
+
+
 def _fetch_transcript(video_id: str, languages: list[str]) -> list[dict]:
     """Supports youtube-transcript-api >= 1.0 (instance API) and older versions."""
     from youtube_transcript_api import YouTubeTranscriptApi
 
     if hasattr(YouTubeTranscriptApi, "fetch"):  # v1.x
-        fetched = YouTubeTranscriptApi().fetch(video_id, languages=languages)
+        fetched = YouTubeTranscriptApi(proxy_config=_proxy_config()).fetch(video_id, languages=languages)
         return [{"text": s.text, "start": s.start} for s in fetched]
     return YouTubeTranscriptApi.get_transcript(video_id, languages=languages)  # v0.x
 
 
-def load_youtube(url: str, languages: list[str] | None = None, window_seconds: int = 60) -> list[Document]:
-    """Groups transcript lines into ~60 second windows so citations carry a timestamp."""
+def fetch_youtube_segments(url: str, languages: list[str] | None = None) -> tuple[str, list[dict]]:
     video_id = extract_video_id(url)
     try:
-        segments = _fetch_transcript(video_id, languages or ["en", "en-US", "en-GB", "hi"])
+        return video_id, _fetch_transcript(video_id, languages or ["en", "en-US", "en-GB", "hi"])
     except Exception as exc:
-        raise IngestionError(
-            f"Could not fetch transcript for {video_id}: {type(exc).__name__}. "
-            "The video may have captions disabled, or YouTube may be blocking this server's IP."
-        ) from exc
+        name = type(exc).__name__
+        if name in ("IpBlocked", "RequestBlocked"):
+            msg = ("YouTube blocks transcript requests from cloud servers. Fix: on your own computer run "
+                   f"`python -m scripts.ingest --save-youtube {video_id}`, then commit and push "
+                   "the saved file. Or upload that saved .json file here.")
+        elif name in ("TranscriptsDisabled", "NoTranscriptFound"):
+            msg = "This video has no captions/transcript available."
+        else:
+            msg = f"{name}. Check the URL or try again."
+        raise IngestionError(f"Could not fetch transcript for {video_id}: {msg}") from exc
 
+
+def youtube_segments_to_docs(video_id: str, segments: list[dict], window_seconds: int = 60) -> list[Document]:
+    """Groups transcript lines into ~60 second windows so citations carry a timestamp."""
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
     docs: list[Document] = []
     buf: list[str] = []
@@ -107,17 +137,44 @@ def load_youtube(url: str, languages: list[str] | None = None, window_seconds: i
     for seg in segments:
         if not buf:
             window_start = float(seg["start"])
-        buf.append(seg["text"].replace("\n", " "))
+        buf.append(str(seg["text"]).replace("\n", " "))
         if float(seg["start"]) - window_start >= window_seconds:
             docs.append(_yt_doc(" ".join(buf), video_id, watch_url, window_start))
             buf = []
     if buf:
         docs.append(_yt_doc(" ".join(buf), video_id, watch_url, window_start))
-
     if not docs:
         raise IngestionError(f"Transcript for {video_id} is empty.")
     log.info("Loaded YouTube %s (%d windows)", video_id, len(docs))
     return docs
+
+
+def load_youtube(url: str, languages: list[str] | None = None) -> list[Document]:
+    video_id, segments = fetch_youtube_segments(url, languages)
+    return youtube_segments_to_docs(video_id, segments)
+
+
+def save_youtube_transcript(url: str, out_dir: str | Path) -> Path:
+    """Fetch a transcript (on a home connection) and save it as JSON in out_dir.
+
+    The saved file is indexed like any document, with timestamped citations intact.
+    """
+    video_id, segments = fetch_youtube_segments(url)
+    out = Path(out_dir) / f"youtube_{video_id}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"type": "youtube_transcript", "video_id": video_id, "segments": segments},
+                              ensure_ascii=False))
+    return out
+
+
+def load_youtube_json(path: str | Path, display_name: str | None = None) -> list[Document]:
+    name = display_name or Path(path).name
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        video_id, segments = data["video_id"], data["segments"]
+    except Exception as exc:
+        raise IngestionError(f"'{name}' is not a saved YouTube transcript file.") from exc
+    return youtube_segments_to_docs(video_id, segments)
 
 
 def _yt_doc(text: str, video_id: str, url: str, start: float) -> Document:
@@ -134,7 +191,7 @@ def _yt_doc(text: str, video_id: str, url: str, start: float) -> Document:
 
 
 # ---------------------------------------------------------- DISPATCH ----
-SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md"}
+SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".json"}  # .json = saved YouTube transcript
 
 
 def load_file(path: str | Path, display_name: str | None = None) -> list[Document]:
@@ -144,4 +201,6 @@ def load_file(path: str | Path, display_name: str | None = None) -> list[Documen
         return load_pdf(path, display_name)
     if ext in {".txt", ".md"}:
         return load_text(path, display_name)
-    raise IngestionError(f"Unsupported file type '{ext}'. Use PDF, TXT or MD.")
+    if ext == ".json":
+        return load_youtube_json(path, display_name)
+    raise IngestionError(f"Unsupported file type '{ext}'. Use PDF, TXT, MD or a saved YouTube .json.")
