@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     embedding_provider: str = "fastembed"               # "fastembed" (local, free) or "openai"
     fastembed_model: str = "BAAI/bge-small-en-v1.5"
     fastembed_cache_dir: Path = BACKEND_DIR / ".cache" / "fastembed"
+    # Memory knobs: small batches + 1 thread keep uploads inside Render's free 512 MB
+    embed_batch_size: int = 16                          # chunks embedded at once (library default: 256)
+    embed_threads: int = 1                              # CPU threads for the embedding model
+    index_batch_size: int = 32                          # chunks added to FAISS per step during uploads
     openai_embedding_model: str = "text-embedding-3-small"
 
     # ---- Web search (fallback) -------------------------------------------
@@ -78,7 +82,7 @@ class Settings(BaseSettings):
     # ---- API server ------------------------------------------------------
     # 🔌 API INTEGRATION POINT #5 (deploy): your Vercel URL → CORS_ORIGINS on Render
     cors_origins: str = "*"
-    max_upload_mb: int = 15
+    max_upload_mb: int = 10
     admin_token: str = ""            # if set, uploads need header X-Admin-Token
 
     @field_validator("groq_api_key", "openai_api_key", "tavily_api_key", "supadata_api_key",

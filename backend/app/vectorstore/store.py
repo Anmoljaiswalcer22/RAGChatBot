@@ -5,6 +5,7 @@ uploads at the same time can't corrupt it.
 """
 from __future__ import annotations
 
+import gc
 import threading
 from collections import Counter
 
@@ -52,14 +53,19 @@ class VectorStoreManager:
 
     # ---------------------------------------------------------- writes --
     def add_documents(self, chunks: list[Document]) -> int:
+        """Embeds and stores chunks a few at a time, so a big PDF never needs much memory at once."""
         if not chunks:
             return 0
         self.load()
+        step = max(1, get_settings().index_batch_size)
         with self._lock:
-            if self._store is None:
-                self._store = FAISS.from_documents(chunks, get_embeddings())
-            else:
-                self._store.add_documents(chunks)
+            for i in range(0, len(chunks), step):
+                batch = chunks[i:i + step]
+                if self._store is None:
+                    self._store = FAISS.from_documents(batch, get_embeddings())
+                else:
+                    self._store.add_documents(batch)
+                gc.collect()  # release each batch's temporary arrays before the next one
             self._save()
         log.info("Indexed %d chunks (total %d)", len(chunks), self.count())
         return len(chunks)

@@ -20,11 +20,17 @@ def get_embeddings() -> Embeddings:
     if provider == "fastembed":
         from langchain_community.embeddings import FastEmbedEmbeddings
 
-        return FastEmbedEmbeddings(model_name=s.fastembed_model, cache_dir=str(s.fastembed_cache_dir))
+        return FastEmbedEmbeddings(
+            model_name=s.fastembed_model,
+            cache_dir=str(s.fastembed_cache_dir),
+            batch_size=s.embed_batch_size,   # small batches = low peak memory
+            threads=s.embed_threads,         # fewer threads = smaller ONNX memory pools
+        )
 
     if provider == "openai":
         from langchain_openai import OpenAIEmbeddings
 
-        return OpenAIEmbeddings(api_key=s.openai_api_key, model=s.openai_embedding_model)
+        return OpenAIEmbeddings(api_key=s.openai_api_key, model=s.openai_embedding_model,
+                                chunk_size=max(s.embed_batch_size, 64))
 
     raise ValueError(f"Unknown EMBEDDING_PROVIDER '{s.embedding_provider}'.")

@@ -13,11 +13,17 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
+      # Keeps memory low on the free 512 MB plan (stops glibc from hoarding freed memory)
+      - key: MALLOC_ARENA_MAX
+        value: "2"
       # 🔌 API INTEGRATION POINTS #1 and #2 on Render: Render asks for these values
       #    when you create the Blueprint (or add them under Environment).
       - key: GROQ_API_KEY
         sync: false
       - key: TAVILY_API_KEY
+        sync: false
+      # 🔌 API INTEGRATION POINT #7 (recommended): makes any YouTube link work on Render
+      - key: SUPADATA_API_KEY
         sync: false
       # 🔌 API INTEGRATION POINT #6 (optional): residential proxy so YouTube works on Render
       - key: WEBSHARE_PROXY_USERNAME

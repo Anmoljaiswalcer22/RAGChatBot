@@ -20,14 +20,19 @@ async def upload_file(file: UploadFile = File(...)):
     if Path(name).suffix.lower() not in SUPPORTED_EXTENSIONS:
         raise HTTPException(400, "Supported: PDF, TXT, MD, or a saved YouTube transcript (.json).")
 
+    # Stream the upload to disk in 1 MB pieces instead of holding the whole file in memory.
     limit = get_settings().max_upload_mb * 1024 * 1024
-    data = await file.read(limit + 1)
-    if len(data) > limit:
-        raise HTTPException(413, f"File is larger than {get_settings().max_upload_mb} MB.")
-
+    size = 0
     with tempfile.NamedTemporaryFile(suffix=Path(name).suffix, delete=False) as tmp:
-        tmp.write(data)
         tmp_path = Path(tmp.name)
+        while piece := await file.read(1024 * 1024):
+            size += len(piece)
+            if size > limit:
+                tmp.close()
+                tmp_path.unlink(missing_ok=True)
+                raise HTTPException(413, f"File is larger than {get_settings().max_upload_mb} MB. "
+                                         "Split it, or add it to backend/data/docs and push.")
+            tmp.write(piece)
     try:
         added = await asyncio.to_thread(ingest_file, tmp_path, name)
     except IngestionError as exc:
