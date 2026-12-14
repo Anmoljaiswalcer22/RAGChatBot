@@ -18,6 +18,7 @@ from langchain_core.output_parsers import StrOutputParser
 from app.core.logging import get_logger
 from app.graph import prompts
 from app.graph.graders import format_history, format_passages, history_messages, parse_json, yes
+from app.graph.smalltalk import is_small_talk
 from app.graph.state import GraphState
 
 log = get_logger("graph")
@@ -27,10 +28,11 @@ log = get_logger("graph")
 class GraphDeps:
     llm: BaseChatModel                                # writes answers and rewrites queries
     grader_llm: BaseChatModel                         # small/fast model for yes/no decisions
-    retrieve: Callable[[str], list[Document]]         # FAISS search
+    retrieve: Callable[[str], list[Document]]         # vector search
     web_search: Callable[[str], list[Document]]       # Tavily search
     knowledge_sources: Callable[[], list[str]]        # names of indexed sources
     history_turns: int = 6
+    allow_general_knowledge: bool = True              # LLM may answer from its own knowledge as a last resort
 
 
 def step(node: str, detail: str) -> dict:
@@ -53,15 +55,27 @@ class SelfRAGNodes:
         try:
             return parse_json(await (prompt | self.d.grader_llm | self.text).ainvoke(kwargs))
         except Exception as exc:  # a grader failure must never crash the chat
-            log.warning("Grader error: %s", exc)
+            log.warning("Grader error (using a safe default decision): %s", exc)
             return {}
 
     def _history(self, state: GraphState) -> list[dict]:
-        return state.get("chat_history", [])[-self.d.history_turns:]
+        """Recent messages, always keeping the memory summary (a leading system message) if present."""
+        msgs = state.get("chat_history", [])
+        summary = [m for m in msgs[:1] if m.get("role") == "system"]
+        rest = [m for m in msgs if m.get("role") != "system"]
+        return summary + rest[-self.d.history_turns:]
 
     # ----------------------------------------------------- 1. decide_retrieval --
     async def decide_retrieval(self, state: GraphState) -> dict:
         question = state["question"].strip()
+        reset = {"documents": [], "revisions": 0, "retrieval_retries": 0, "web_used": False}
+
+        # Fast path: obvious small talk skips the LLM decision, the vector store and the graders.
+        if is_small_talk(question):
+            return {"query": question, "search_query": question, "need_retrieval": False,
+                    "small_talk": True, **reset,
+                    **step("decide_retrieval", "Small talk, so no search needed")}
+
         sources = self.d.knowledge_sources()
         data = await self._judge(
             prompts.DECIDE_RETRIEVAL,
@@ -72,8 +86,7 @@ class SelfRAGNodes:
         query = str(data.get("query") or question).strip()
         need = yes(data.get("retrieve"), default=True)
         return {
-            "query": query, "search_query": query, "need_retrieval": need,
-            "documents": [], "revisions": 0, "retrieval_retries": 0, "web_used": False,
+            "query": query, "search_query": query, "need_retrieval": need, "small_talk": False, **reset,
             **step("decide_retrieval", f"Retrieval {'needed' if need else 'not needed'}"
                                        + (f" · “{query}”" if query != question else "")),
         }
@@ -82,7 +95,8 @@ class SelfRAGNodes:
     async def generate_direct(self, state: GraphState) -> dict:
         answer = await self._write(prompts.GENERATE_DIRECT, question=state["question"],
                                    history=history_messages(self._history(state)))
-        return {"answer": answer, "support": "fully", **step("generate_direct", "Answered without retrieval")}
+        return {"answer": answer, "support": "fully", "answer_source": "general",
+                **step("generate_direct", "Answered from the model's own knowledge")}
 
     # ------------------------------------------------------------- 3. retrieve --
     async def retrieve(self, state: GraphState) -> dict:
@@ -101,7 +115,7 @@ class SelfRAGNodes:
             keep = {int(i) for i in picked if str(i).isdigit()}
             relevant = [d for i, d in enumerate(docs, start=1) if i in keep]
         else:
-            relevant = docs  # grader failed → keep everything rather than lose context
+            relevant = docs  # grader failed -> keep everything rather than lose context
         return {"documents": relevant, **step("is_relevant", f"{len(relevant)}/{len(docs)} relevant")}
 
     # ------------------------------------------------ 5. generate_from_context --
@@ -148,10 +162,18 @@ class SelfRAGNodes:
         caveat = ""
         if state.get("support") in ("partially", "no"):
             caveat = "Some parts of this answer could not be fully verified against the sources."
-        return {"citations": citations, "caveat": caveat, **step("accept_answer", "Answer accepted")}
+        if not state.get("need_retrieval"):
+            source = "general"
+        else:
+            local = any(c["source_type"] != "web" for c in citations)
+            source = "documents" if local or not citations else "web"
+        return {"citations": citations, "caveat": caveat, "answer_source": source,
+                **step("accept_answer", "Answer accepted")}
 
     # --------------------------------------------------------------- 9. is_use --
     async def is_use(self, state: GraphState) -> dict:
+        if state.get("small_talk"):  # nothing to verify in "I'm good, thanks!"
+            return {"useful": True, **step("is_use", "Skipped for small talk")}
         data = await self._judge(prompts.IS_USE, question=state["query"], answer=state["answer"])
         useful = yes(data.get("useful"), default=True)
         return {"useful": useful, **step("is_use", "Useful" if useful else "Not useful")}
@@ -181,5 +203,12 @@ class SelfRAGNodes:
     # ------------------------------------------------------ 13. no_answer_found --
     async def no_answer_found(self, state: GraphState) -> dict:
         web = " or on the web" if state.get("web_used") else ""
-        return {"answer": prompts.NO_ANSWER.format(web=web), "citations": [], "caveat": "",
-                **step("no_answer_found", "No reliable answer found")}
+        if not self.d.allow_general_knowledge:
+            return {"answer": prompts.NO_ANSWER.format(web=web), "citations": [], "caveat": "",
+                    "answer_source": "none", **step("no_answer_found", "No reliable answer found")}
+        answer = await self._write(prompts.GENERAL_FALLBACK, web=web, question=state.get("query") or state["question"],
+                                   history=history_messages(self._history(state)))
+        return {"answer": answer, "citations": [], "answer_source": "general",
+                "caveat": f"Not found in your documents{web}. This answer comes from the model's general "
+                          "knowledge, so double-check important details.",
+                **step("no_answer_found", "Not in sources, answered from general knowledge")}

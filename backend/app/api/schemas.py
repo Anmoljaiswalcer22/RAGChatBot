@@ -8,8 +8,13 @@ class ChatMessage(BaseModel):
     content: str = Field(max_length=8000)
 
 
+SESSION_ID = r"^[A-Za-z0-9_-]{8,64}$"
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    # With a session_id the server remembers the conversation; otherwise pass `history` yourself.
+    session_id: str | None = Field(default=None, pattern=SESSION_ID)
     history: list[ChatMessage] = Field(default_factory=list, max_length=40)
 
 

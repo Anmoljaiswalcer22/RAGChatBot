@@ -1,7 +1,10 @@
-"""FAISS vector store manager.
+"""Vector store: Pinecone (cloud) or FAISS (local file).
 
-One process-wide index, persisted to data/index. A lock guards writes so two
-uploads at the same time can't corrupt it.
+`vector_store` picks the backend from settings on first use:
+  - PINECONE_API_KEY set (or VECTOR_STORE=pinecone) -> PineconeStore (see pinecone_store.py)
+  - otherwise -> VectorStoreManager, a FAISS index saved in data/index
+
+Both expose the same methods: add_documents, search, sources, count, is_empty, reset, load.
 """
 from __future__ import annotations
 
@@ -9,19 +12,27 @@ import gc
 import threading
 from collections import Counter
 
-from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 
 from app.core.config import get_settings
 from app.core.embeddings import get_embeddings
 from app.core.logging import get_logger
+from app.vectorstore.common import source_name
 
 log = get_logger("vectorstore")
 
 
+def _faiss():
+    from langchain_community.vectorstores import FAISS  # imported only when FAISS is used
+
+    return FAISS
+
+
 class VectorStoreManager:
+    """Local FAISS index, persisted to data/index. A lock guards writes."""
+
     def __init__(self) -> None:
-        self._store: FAISS | None = None
+        self._store = None
         self._lock = threading.Lock()
         self._loaded = False
 
@@ -36,7 +47,7 @@ class VectorStoreManager:
             if self._loaded:
                 return
             if self._index_file_exists():
-                self._store = FAISS.load_local(
+                self._store = _faiss().load_local(
                     str(get_settings().index_dir),
                     get_embeddings(),
                     # The index is written only by this app, so loading its pickle is safe.
@@ -62,7 +73,7 @@ class VectorStoreManager:
             for i in range(0, len(chunks), step):
                 batch = chunks[i:i + step]
                 if self._store is None:
-                    self._store = FAISS.from_documents(batch, get_embeddings())
+                    self._store = _faiss().from_documents(batch, get_embeddings())
                 else:
                     self._store.add_documents(batch)
                 gc.collect()  # release each batch's temporary arrays before the next one
@@ -101,7 +112,7 @@ class VectorStoreManager:
         counter: Counter = Counter()
         types: dict[str, str] = {}
         for doc in self._store.docstore._dict.values():  # noqa: SLF001
-            key = doc.metadata.get("title") if doc.metadata.get("source_type") == "pdf" else doc.metadata.get("source", "").split("&t=")[0]
+            key = source_name(doc.metadata)
             counter[key] += 1
             types[key] = doc.metadata.get("source_type", "text")
         return [{"name": k, "type": types[k], "chunks": v} for k, v in counter.most_common()]
@@ -111,4 +122,57 @@ class VectorStoreManager:
         return self.count() == 0
 
 
-vector_store = VectorStoreManager()
+class _LazyStore:
+    """Builds the configured backend the first time it is used.
+
+    The sources list is cached: decide_retrieval needs it on every question, and listing
+    every vector ID in Pinecone each time would be slow. Writes refresh the cache.
+    """
+
+    SOURCES_TTL = 300  # seconds
+
+    def __init__(self) -> None:
+        self._backend = None
+        self._sources_cache: tuple[float, list[dict]] | None = None
+
+    def _get(self):
+        if self._backend is None:
+            if get_settings().use_pinecone:
+                from app.vectorstore.pinecone_store import PineconeStore
+
+                self._backend = PineconeStore()
+                log.info("Vector store: Pinecone (index '%s')", get_settings().pinecone_index)
+            else:
+                self._backend = VectorStoreManager()
+                log.info("Vector store: local FAISS")
+        return self._backend
+
+    @property
+    def kind(self) -> str:
+        return "pinecone" if get_settings().use_pinecone else "faiss"
+
+    def sources(self) -> list[dict]:
+        import time
+
+        now = time.time()
+        if self._sources_cache is None or now - self._sources_cache[0] > self.SOURCES_TTL:
+            self._sources_cache = (now, self._get().sources())
+        return self._sources_cache[1]
+
+    def add_documents(self, chunks: list[Document]) -> int:
+        try:
+            return self._get().add_documents(chunks)
+        finally:
+            self._sources_cache = None
+
+    def reset(self) -> None:
+        try:
+            self._get().reset()
+        finally:
+            self._sources_cache = None
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
+vector_store = _LazyStore()

@@ -28,8 +28,15 @@ async def lifespan(_: FastAPI):
     s.index_dir.mkdir(parents=True, exist_ok=True)
     if s.seed_on_startup:
         from app.ingestion.pipeline import seed_if_empty
+
+        def _seed():
+            try:
+                seed_if_empty()
+            except Exception:  # e.g. a wrong PINECONE_API_KEY: log it, keep serving
+                log.exception("Seeding the knowledge base failed")
+
         # Runs in the background so the server starts answering health checks immediately.
-        asyncio.get_running_loop().run_in_executor(None, seed_if_empty)
+        asyncio.get_running_loop().run_in_executor(None, _seed)
     yield
 
 
@@ -53,9 +60,17 @@ async def health():
         "llm_provider": s.llm_provider,
         "llm_configured": bool(s.groq_api_key if s.llm_provider == "groq" else s.openai_api_key),
         "web_search": web_search_available(),
-        "chunks": vector_store.count(),
+        "vector_store": vector_store.kind,
+        "embeddings": s.resolved_embedding_provider,
+        "chunks": _safe_count(),
         "uploads_locked": bool(s.admin_token),
     }
+def _safe_count() -> int:
+    try:
+        return vector_store.count()
+    except Exception:
+        log.exception("Vector store unavailable")
+        return 0
 
 
 # Serve the frontend too, so a single Render service can host everything.

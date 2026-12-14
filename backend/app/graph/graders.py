@@ -52,5 +52,5 @@ def format_history(history: list[dict]) -> str:
 
 
 def history_messages(history: list[dict]) -> list[tuple[str, str]]:
-    role_map = {"user": "human", "assistant": "ai"}
+    role_map = {"user": "human", "assistant": "ai", "system": "system"}
     return [(role_map.get(m["role"], "human"), m["content"]) for m in history]

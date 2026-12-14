@@ -2,8 +2,20 @@
 const API = (window.RAGNAROK_API_URL || "").replace(/\/$/, "");
 const $ = (id) => document.getElementById(id);
 
+function newSessionId() {
+  try { return crypto.randomUUID().replace(/-/g, ""); }
+  catch { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+}
+function loadSessionId() {
+  try {
+    let id = sessionStorage.getItem("ragnarok_session");
+    if (!id) { id = newSessionId(); sessionStorage.setItem("ragnarok_session", id); }
+    return id;
+  } catch { return newSessionId(); }  // storage blocked: memory still works until reload
+}
+
 const state = {
-  history: [],        // [{role, content}] sent to the backend for follow-ups
+  sessionId: loadSessionId(),
   busy: false,
   uploadsLocked: false,
 };
@@ -61,7 +73,8 @@ async function checkHealth(attempt = 0) {
     if (!h.llm_configured) {
       setStatus("bad", `LLM key missing (${h.llm_provider})`);
     } else {
-      setStatus("ok", `Online · ${h.chunks} chunks · web ${h.web_search ? "on" : "off"}`);
+      const store = h.vector_store === "pinecone" ? "Pinecone" : "FAISS";
+      setStatus("ok", `Online · ${store} · ${h.chunks} chunks · web ${h.web_search ? "on" : "off"}`);
     }
     loadSources();
     // the index seeds in the background on first boot, so refresh once more
@@ -157,6 +170,7 @@ function addBotMessage() {
     steps: node.querySelector(".steps"),
     bubble: node.querySelector(".bubble"),
     caveat: node.querySelector(".caveat"),
+    badge: node.querySelector(".source-badge"),
     citations: node.querySelector(".citations"),
   };
 }
@@ -185,6 +199,43 @@ function renderCitations(ui, citations) {
     })
     .join("");
 }
+
+const SOURCE_BADGES = {
+  documents: "📄 From your documents",
+  web: "🌐 From the web",
+  general: "🧠 General knowledge",
+};
+
+function renderFinal(ui, data) {
+  ui.bubble.innerHTML = renderMarkdown(data.answer || "");
+  ui.bubble.classList.remove("cursor");
+  renderCitations(ui, data.citations || []);
+  if (data.caveat) { ui.caveat.textContent = "⚠ " + data.caveat; ui.caveat.hidden = false; }
+  const badge = SOURCE_BADGES[data.answer_source];
+  if (badge) { ui.badge.textContent = badge; ui.badge.className = `source-badge ${data.answer_source}`; ui.badge.hidden = false; }
+}
+
+// Restore the current chat after a page refresh (the server keeps it in memory).
+async function restoreChat() {
+  try {
+    const r = await fetch(`${API}/api/chat/${state.sessionId}/history`);
+    if (!r.ok) return;
+    const { messages } = await r.json();
+    for (const m of messages) {
+      if (m.role === "user") { addUserMessage(m.content); continue; }
+      const ui = addBotMessage();
+      ui.trace.remove();
+      renderFinal(ui, { answer: m.content, ...(m.meta || {}) });
+    }
+  } catch { /* server asleep or unreachable: start fresh */ }
+}
+
+async function newChat() {
+  try { await fetch(`${API}/api/chat/${state.sessionId}`, { method: "DELETE" }); } catch { /* ignore */ }
+  try { sessionStorage.setItem("ragnarok_session", newSessionId()); } catch { /* ignore */ }
+  location.reload();
+}
+
 
 function parseSSE(buffer, onEvent) {
   const parts = buffer.split("\n\n");
@@ -219,7 +270,7 @@ async function ask(question) {
     const r = await fetch(`${API}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, history: state.history.slice(-12) }),
+      body: JSON.stringify({ question, session_id: state.sessionId }),
     });
     if (!r.ok || !r.body) throw new Error(`Server returned ${r.status}`);
 
@@ -234,18 +285,15 @@ async function ask(question) {
         if (event === "step") addStep(ui, data);
         else if (event === "token") { draft += data.text; render(draft, true); }
         else if (event === "reset") { draft = ""; render("", true); }
-        else if (event === "final") {
+                else if (event === "final") {
           finalAnswer = data.answer;
-          render(finalAnswer, false);
-          renderCitations(ui, data.citations || []);
-          if (data.caveat) { ui.caveat.textContent = "⚠ " + data.caveat; ui.caveat.hidden = false; }
+          renderFinal(ui, data);
         } else if (event === "error") throw new Error(data.message);
       });
     }
     ui.trace.classList.add("done");
     ui.trace.open = false;
     ui.traceTitle.textContent = `Self-RAG trace · ${ui.steps.children.length} steps`;
-    state.history.push({ role: "user", content: question }, { role: "assistant", content: finalAnswer });
   } catch (e) {
     ui.trace.classList.add("done");
     ui.traceTitle.textContent = "Stopped";
@@ -302,7 +350,8 @@ dz.addEventListener("drop", (e) => uploadFiles([...e.dataTransfer.files]));
 
 $("ytForm").addEventListener("submit", (e) => { e.preventDefault(); addYouTube($("ytInput").value.trim()); });
 
-$("newChat").addEventListener("click", () => location.reload());
+$("newChat").addEventListener("click", newChat);
 $("menuBtn").addEventListener("click", () => $("sidebar").classList.toggle("open"));
 
 checkHealth();
+restoreChat();

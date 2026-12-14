@@ -14,8 +14,10 @@ langchain-groq==1.2.1
 langchain-openai==1.8.9
 
 # Retrieval
-faiss-cpu==1.16.1
-fastembed==0.9.1
+pinecone==11.0.0          # cloud vector store + hosted embeddings (used when PINECONE_API_KEY is set)
+faiss-cpu==1.16.1         # local fallback vector store
+fastembed==0.9.1 
+
 
 # Loaders
 pypdf==6.17.0

@@ -63,6 +63,7 @@ def build_default_graph():
         web_search=web_search,
         knowledge_sources=lambda: [src["name"] for src in vector_store.sources()],
         history_turns=s.history_turns,
+        allow_general_knowledge=s.allow_general_knowledge,
     )
     router = Router(
         web_available=web_search_available,

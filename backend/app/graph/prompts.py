@@ -6,8 +6,11 @@ DECIDE_RETRIEVAL = ChatPromptTemplate.from_messages([
     ("system",
      "You decide whether a question needs document retrieval.\n"
      "The knowledge base contains: {sources}\n\n"
-     "Say retrieve = \"no\" ONLY for greetings, thanks, small talk, or questions about you as an assistant. "
-     "For everything else say \"yes\".\n"
+     "Say retrieve = \"no\" for: greetings, thanks, small talk, questions about you as an assistant, and "
+     "general questions clearly unrelated to the knowledge base (coding help, maths, writing help, "
+     "well-known facts) that you can answer from your own knowledge.\n"
+     "Say retrieve = \"yes\" when the question could be about the knowledge base, refers to 'the document', "
+     "'the video', 'my notes', or needs specific or current facts. When unsure, say \"yes\".\n"
      "Also rewrite the latest message as a standalone question using the chat history "
      "(resolve words like 'it' or 'that'). If it is already standalone, keep it as is.\n"
      'Respond with JSON only: {{"retrieve": "yes" | "no", "query": "<standalone question>"}}'),
@@ -17,8 +20,11 @@ DECIDE_RETRIEVAL = ChatPromptTemplate.from_messages([
 # ---- generate_direct -------------------------------------------------------
 GENERATE_DIRECT = ChatPromptTemplate.from_messages([
     ("system",
-     "You are RAGnarok, a friendly assistant that answers questions from the user's documents, "
-     "YouTube transcripts and the web. Reply briefly and naturally."),
+     "You are RAGnarok, a helpful assistant. This question doesn't need the user's documents, "
+     "so answer from your own knowledge.\n"
+     "- For greetings and small talk, reply briefly and naturally.\n"
+     "- For real questions, give a complete, well-structured answer in markdown (code blocks for code).\n"
+     "- If it depends on recent events or facts you're unsure of, say so plainly."),
     ("placeholder", "{history}"),
     ("human", "{question}"),
 ])
@@ -92,6 +98,27 @@ REWRITE_QUERY_FOR_WEB = ChatPromptTemplate.from_messages([
      "would type into Google. Return ONLY the query."),
     ("human", "{question}"),
 ])
+
+# ---- no_answer_found: fall back to the model's own knowledge --------------
+GENERAL_FALLBACK = ChatPromptTemplate.from_messages([
+    ("system",
+     "You are RAGnarok. The user's documents{web} did not contain an answer to this question, so answer "
+     "from your own general knowledge. Be accurate and concise, use markdown, and do not invent "
+     "citations or claim the answer came from their documents. If you genuinely don't know, say so."),
+    ("placeholder", "{history}"),
+    ("human", "{question}"),
+])
+
+# ---- chat memory: rolling summary of older turns ---------------------------
+SUMMARIZE_MEMORY = ChatPromptTemplate.from_messages([
+    ("system",
+     "You maintain a running summary of a conversation between a user and an assistant. "
+     "Merge the existing summary with the new messages into ONE concise summary (max 120 words). "
+     "Keep names, facts the user shared, preferences, documents or topics discussed, and open questions. "
+     "Return ONLY the summary text."),
+    ("human", "Existing summary:\n{summary}\n\nNew messages:\n{messages}"),
+])
+
 
 NO_ANSWER = (
     "I couldn't find a reliable answer to that in the knowledge base{web}. "

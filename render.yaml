@@ -35,3 +35,5 @@ services:
       # 🔌 API INTEGRATION POINT #5: after deploying on Vercel, change to your Vercel URL
       - key: CORS_ORIGINS
         value: "*"
+      - key: PINECONE_API_KEY
+        sync: false
