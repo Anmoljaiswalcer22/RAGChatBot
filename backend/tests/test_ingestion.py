@@ -76,3 +76,101 @@ def test_env_placeholders_count_as_missing(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-real")
     s = config.Settings(_env_file=None)
     assert s.groq_api_key == "" and s.tavily_api_key == "tvly-real"
+
+
+def test_saved_youtube_transcript_roundtrip(tmp_path, monkeypatch):
+    segs = [{"text": f"line {i}", "start": i * 20.0} for i in range(8)]
+    monkeypatch.setattr(loaders, "_fetch_transcript", lambda vid, langs: segs)
+    saved = loaders.save_youtube_transcript("https://youtu.be/dQw4w9WgXcQ", tmp_path)
+    assert saved.name == "youtube_dQw4w9WgXcQ.json"
+    docs = loaders.load_file(saved)
+    assert docs[0].metadata["source_type"] == "youtube" and "&t=0s" in docs[0].metadata["source"]
+
+
+def test_ip_block_error_explains_the_workaround(monkeypatch):
+    class IpBlocked(Exception):
+        pass
+
+    def boom(vid, langs):
+        raise IpBlocked()
+    monkeypatch.setattr(loaders, "_fetch_transcript", boom)
+    with pytest.raises(loaders.IngestionError, match="--save-youtube"):
+        loaders.load_youtube("https://youtu.be/dQw4w9WgXcQ")
+
+
+def test_random_json_is_rejected(tmp_path):
+    f = tmp_path / "x.json"; f.write_text('{"a": 1}')
+    with pytest.raises(loaders.IngestionError):
+        loaders.load_file(f)
+
+
+# ---------------------------------------------------------------- Supadata fallback --
+class _Resp:
+    def __init__(self, status, data):
+        self.status_code, self._data = status, data
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+class IpBlocked(Exception):
+    pass
+
+
+@pytest.fixture
+def blocked_youtube(monkeypatch):
+    def boom(vid, langs):
+        raise IpBlocked()
+    monkeypatch.setattr(loaders, "_fetch_transcript", boom)
+    config.get_settings.cache_clear()
+    yield
+    config.get_settings.cache_clear()
+
+
+def test_blocked_youtube_falls_back_to_supadata(blocked_youtube, monkeypatch):
+    monkeypatch.setenv("SUPADATA_API_KEY", "sd_test")
+    seen = {}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        seen["headers"], seen["params"] = headers, params
+        return _Resp(200, {"lang": "en", "content": [{"text": "hello", "offset": 0, "duration": 1000},
+                                                     {"text": "world", "offset": 75000, "duration": 1000},
+                                                     {"text": "again", "offset": 80000, "duration": 1000}]})
+    import httpx
+    monkeypatch.setattr(httpx, "get", fake_get)
+    docs = loaders.load_youtube("https://youtu.be/dQw4w9WgXcQ")
+    assert seen["headers"]["x-api-key"] == "sd_test" and seen["params"]["mode"] == "native"
+    assert docs[0].metadata["source_type"] == "youtube"
+    assert [d.metadata["start"] for d in docs] == [0, 80]  # offsets converted from ms to seconds
+
+
+def test_supadata_async_job_is_polled(blocked_youtube, monkeypatch):
+    monkeypatch.setenv("SUPADATA_API_KEY", "sd_test")
+    import time
+
+    import httpx
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    calls = iter([_Resp(202, {"jobId": "j1"}), _Resp(200, {"status": "active"}),
+                  _Resp(200, {"status": "completed", "content": [{"text": "done", "offset": 0}]})])
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: next(calls))
+    docs = loaders.load_youtube("dQw4w9WgXcQ")
+    assert docs[0].page_content == "done"
+
+
+def test_supadata_bad_key_message(blocked_youtube, monkeypatch):
+    monkeypatch.setenv("SUPADATA_API_KEY", "sd_wrong")
+    import httpx
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Resp(401, {}))
+    with pytest.raises(loaders.IngestionError, match="SUPADATA_API_KEY is invalid"):
+        loaders.load_youtube("dQw4w9WgXcQ")
+
+
+def test_blocked_without_key_suggests_supadata(blocked_youtube, monkeypatch):
+    monkeypatch.delenv("SUPADATA_API_KEY", raising=False)
+    monkeypatch.setattr(config.Settings, "model_config", {**config.Settings.model_config, "env_file": None})
+    with pytest.raises(loaders.IngestionError, match="SUPADATA_API_KEY"):
+        loaders.load_youtube("dQw4w9WgXcQ")

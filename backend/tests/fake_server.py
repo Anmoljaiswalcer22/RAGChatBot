@@ -24,7 +24,8 @@ _sup = {"n": 0}
 
 def grader(p: str) -> str:
     if "decide whether a question needs" in p:
-        return '{"retrieve": "no"}' if "hello" in p.lower() else '{"retrieve": "yes"}'
+        latest = p.lower().split("latest message:")[-1]
+        return '{"retrieve": "no"}' if ("hello" in latest or "recursion" in latest) else '{"retrieve": "yes"}'
     if "grade retrieved passages" in p:
         return '{"relevant": [1, 2]}'
     if "supported by the given context" in p:

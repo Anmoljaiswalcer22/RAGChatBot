@@ -45,12 +45,15 @@ def main_llm(p: str) -> str:
         return "FAISS library news"
     if "NOT supported" in p:
         return "Revised: FAISS does similarity search [1]."
-    if "friendly assistant" in p:
+    if "did not contain an answer" in p:
+        return "From general knowledge: FAISS is a similarity search library."
+    if "doesn't need the user's documents" in p:
         return "Hi there!"
     return "FAISS does similarity search [1]."
 
 
-def make(grader_fn, *, web=True, retrieve=lambda q: list(LOCAL), web_results=lambda q: list(WEB)):
+def make(grader_fn, *, web=True, retrieve=lambda q: list(LOCAL), web_results=lambda q: list(WEB),
+         general=True):
     calls = {"retrieve": 0, "web": 0}
 
     def _retrieve(q):
@@ -63,7 +66,8 @@ def make(grader_fn, *, web=True, retrieve=lambda q: list(LOCAL), web_results=lam
 
     deps = GraphDeps(llm=ScriptedChatModel(responder=main_llm, calls=[]),
                      grader_llm=ScriptedChatModel(responder=grader_fn, calls=[]),
-                     retrieve=_retrieve, web_search=_web, knowledge_sources=lambda: ["faiss.pdf"])
+                     retrieve=_retrieve, web_search=_web, knowledge_sources=lambda: ["faiss.pdf"],
+                     allow_general_knowledge=general)
     graph = build_graph(deps, Router(web_available=lambda: web, max_retrieval_retries=1, max_revisions=2))
     return graph, calls
 
@@ -111,14 +115,14 @@ def test_nothing_relevant_uses_web_fallback():
 
 
 def test_nothing_relevant_anywhere_ends_in_no_answer():
-    graph, calls = make(grader(relevant=seq("[]")))
+    graph, calls = make(grader(relevant=seq("[]")), general=False)
     s = run(graph)
     assert path(s)[-1] == "no_answer_found"
     assert calls["web"] == 1 and "couldn't find" in s["answer"] and "web" in s["answer"]
 
 
 def test_nothing_relevant_without_web_ends_in_no_answer():
-    graph, calls = make(grader(relevant=seq("[]")), web=False)
+    graph, calls = make(grader(relevant=seq("[]")), web=False, general=False)
     s = run(graph)
     assert path(s) == ["decide_retrieval", "retrieve", "is_relevant", "no_answer_found"]
     assert calls["web"] == 0
@@ -139,12 +143,30 @@ def test_revision_budget_then_accept_with_caveat():
 
 
 def test_not_useful_retries_locally_then_web_then_gives_up():
-    graph, calls = make(grader(useful=seq("no")))
+    graph, calls = make(grader(useful=seq("no")), general=False)
     s = run(graph)
     p = path(s)
     assert p.index("rewrite_question") < p.index("rewrite_query_for_web")  # retry first, then web
     assert calls["retrieve"] == 2 and calls["web"] == 1
     assert p[-1] == "no_answer_found"
+
+
+def test_no_answer_falls_back_to_general_knowledge_with_label():
+    graph, _ = make(grader(relevant=seq("[]")))
+    s = run(graph)
+    assert path(s)[-1] == "no_answer_found"
+    assert s["answer"].startswith("From general knowledge")
+    assert s["answer_source"] == "general" and "general knowledge" in s["caveat"]
+    assert s["citations"] == []
+
+
+def test_answer_source_labels():
+    graph, _ = make(grader())
+    assert run(graph)["answer_source"] == "documents"
+    graph, _ = make(grader(retrieve="no"))
+    assert run(graph, "write a haiku about rain")["answer_source"] == "general"
+    graph, _ = make(grader(relevant=seq("[]", "[1]")))   # local empty → web
+    assert run(graph)["answer_source"] == "web"
 
 
 def test_follow_up_becomes_standalone_query():
