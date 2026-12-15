@@ -2,7 +2,7 @@
 
 **A chatbot that retrieves, verifies and revises its own answers before replying.**
 
-🔗 **Live Demo:** [Live Link](https://ragnarok-api-vpwb.onrender.com/) · 💻 **GitHub:** [your-repo-link](https://github.com/your-username/your-repo)
+🔗 **Live Demo:** [Live Link](https://ragnarok-api-vpwb.onrender.com/) · 💻 **GitHub:** [your-repo-link](https://github.com/Anmoljaiswalcer22/RAGChatBot)
 
 ---
 
